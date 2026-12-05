@@ -2,8 +2,13 @@ node_modules
 dist
 .git
 .env
-.env.local
+.env.*
+!.env.example
 .aistudio
 *.log
+*.pem
+*.key
+secrets
 npm-debug.log*
 coverage
+tests

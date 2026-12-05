@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Play, RotateCcw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, FileJson, Play, RotateCcw, ShieldCheck } from 'lucide-react';
 import {
   BACKTEST_STRATEGY_CATALOG,
   DEFAULT_BACKTEST_CONFIG,
@@ -23,6 +23,7 @@ import {
   BacktestSpreadChart,
   BacktestTradingActivityChart,
 } from '../components/BacktestCharts.tsx';
+import { BenchmarkSuitePanel } from '../components/BenchmarkSuitePanel.tsx';
 import { DataTable, type DataTableColumn } from '../components/DataTable.tsx';
 import { MetricCard } from '../components/MetricCard.tsx';
 import { StatusIndicator } from '../components/StatusIndicator.tsx';
@@ -32,6 +33,7 @@ interface BacktestingPageProps {
   running: boolean;
   error: string | null;
   onRunBacktest: (config: BacktestConfig) => Promise<void>;
+  onReplaySample?: (config: BacktestConfig) => Promise<void>;
   onNavigate: (section: NavSectionId) => void;
 }
 
@@ -51,8 +53,10 @@ export function BacktestingPage({
   running,
   error,
   onRunBacktest,
+  onReplaySample,
   onNavigate,
 }: BacktestingPageProps) {
+  const [activeTab, setActiveTab] = useState<'SINGLE' | 'BENCHMARK_SUITE'>('SINGLE');
   const [config, setConfig] = useState<BacktestConfig>(() =>
     result ? { ...result.config } : { ...DEFAULT_BACKTEST_CONFIG }
   );
@@ -329,6 +333,41 @@ export function BacktestingPage({
 
   return (
     <div className="space-y-5">
+      {/* Mode Selector: Interactive Single-Scenario Backtest vs. Full Quantitative Benchmark Suite */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+        <div className="inline-flex items-center gap-1 rounded-md bg-[#070B14] p-1 border border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setActiveTab('SINGLE')}
+            className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'SINGLE'
+                ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            Single-Scenario Backtest
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('BENCHMARK_SUITE')}
+            className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'BENCHMARK_SUITE'
+                ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            Quantitative Benchmark Suite (5 Scenarios · 1k/10k/100k)
+          </button>
+        </div>
+        <span className="font-mono text-[11px] uppercase tracking-wider text-amber-400/90">
+          SIMULATED · SYNTHETIC MARKET DATA
+        </span>
+      </div>
+
+      {activeTab === 'BENCHMARK_SUITE' ? (
+        <BenchmarkSuitePanel />
+      ) : (
+        <>
       {/* Top Reproducibility & Scenario Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800/80 bg-[#0D1321] px-4 py-3">
         <StatusIndicator
@@ -365,6 +404,22 @@ export function BacktestingPage({
               </button>
             ))}
           </div>
+
+          {onReplaySample && (
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => {
+                setLocalError(null);
+                void onReplaySample(config);
+              }}
+              title="Replay bundled data/sample_market_data.json through all 4 strategies"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-blue-500/50 hover:text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileJson className="h-3.5 w-3.5 text-blue-400" />
+              Replay Sample JSON
+            </button>
+          )}
 
           <button
             type="button"
@@ -761,6 +816,8 @@ export function BacktestingPage({
               </dl>
             </div>
           </div>
+        </>
+      )}
         </>
       )}
     </div>

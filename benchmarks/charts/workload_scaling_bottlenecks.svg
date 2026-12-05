@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" role="img" aria-label="Scalability &amp; 10x Bottleneck Profile (1,000 → 10,000 → 100,000 Events)">
+<rect width="960" height="470" fill="#0B1120" rx="8"/>
+<rect x="1" y="1" width="958" height="468" fill="none" stroke="#1E293B" stroke-width="1.5" rx="8"/>
+<text x="28" y="34" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="16" font-weight="700">Scalability &amp; 10x Bottleneck Profile (1,000 → 10,000 → 100,000 Events)</text>
+<text x="28" y="54" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="11.5">Measured on unknown (2 cores, Node v22.23.5) · Primary Bottleneck: Market Simulator &amp; L2 Book (44.7%)</text>
+<rect x="724" y="18" width="208" height="24" rx="4" fill="#1E293B" stroke="#F59E0B" stroke-opacity="0.55"/>
+<text x="828" y="34" text-anchor="middle" fill="#FBBF24" font-family="ui-monospace, SFMono-Regular, monospace" font-size="10.5" font-weight="600">SIMULATED · NOT LIVE MARKET</text>
+<text x="68" y="88" fill="#E2E8F0" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600">Latency Percentiles (µs) &amp; Throughput by Workload</text>
+<line x1="68" y1="324.0" x2="468" y2="324.0" stroke="#1E293B" stroke-width="1"/>
+<text x="60" y="328.0" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">0µs</text>
+<line x1="68" y1="269.0" x2="468" y2="269.0" stroke="#1E293B" stroke-width="1"/>
+<text x="60" y="273.0" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">362µs</text>
+<line x1="68" y1="214.0" x2="468" y2="214.0" stroke="#1E293B" stroke-width="1"/>
+<text x="60" y="218.0" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">724µs</text>
+<line x1="68" y1="159.0" x2="468" y2="159.0" stroke="#1E293B" stroke-width="1"/>
+<text x="60" y="163.0" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">1086µs</text>
+<line x1="68" y1="104.0" x2="468" y2="104.0" stroke="#1E293B" stroke-width="1"/>
+<text x="60" y="108.0" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">1449µs</text>
+<rect x="90.7" y="310.4" width="24" height="13.6" fill="#10B981" fill-opacity="0.9" rx="2"/>
+<text x="102.7" y="306.4" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">90</text>
+<rect x="122.7" y="296.7" width="24" height="27.3" fill="#38BDF8" fill-opacity="0.9" rx="2"/>
+<text x="134.7" y="292.7" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">180</text>
+<rect x="154.7" y="132.7" width="24" height="191.3" fill="#F59E0B" fill-opacity="0.9" rx="2"/>
+<text x="166.7" y="128.7" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">1260</text>
+<text x="134.7" y="342" text-anchor="middle" fill="#E2E8F0" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600">1,000 ev</text>
+<text x="134.7" y="358" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="10">8,576 ev/s</text>
+<rect x="224.0" y="309.9" width="24" height="14.1" fill="#10B981" fill-opacity="0.9" rx="2"/>
+<text x="236.0" y="305.9" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">93</text>
+<rect x="256.0" y="297.0" width="24" height="27.0" fill="#38BDF8" fill-opacity="0.9" rx="2"/>
+<text x="268.0" y="293.0" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">178</text>
+<rect x="288.0" y="167.5" width="24" height="156.5" fill="#F59E0B" fill-opacity="0.9" rx="2"/>
+<text x="300.0" y="163.5" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">1031</text>
+<text x="268.0" y="342" text-anchor="middle" fill="#E2E8F0" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600">10,000 ev</text>
+<text x="268.0" y="358" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="10">8,419 ev/s</text>
+<rect x="357.3" y="308.9" width="24" height="15.1" fill="#10B981" fill-opacity="0.9" rx="2"/>
+<text x="369.3" y="304.9" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">100</text>
+<rect x="389.3" y="290.5" width="24" height="33.5" fill="#38BDF8" fill-opacity="0.9" rx="2"/>
+<text x="401.3" y="286.5" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">220</text>
+<rect x="421.3" y="163.7" width="24" height="160.3" fill="#F59E0B" fill-opacity="0.9" rx="2"/>
+<text x="433.3" y="159.7" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, monospace" font-size="9">1056</text>
+<text x="401.3" y="342" text-anchor="middle" fill="#E2E8F0" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600">100,000 ev</text>
+<text x="401.3" y="358" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="10">7,400 ev/s</text>
+<rect x="68" y="374" width="10" height="10" rx="2" fill="#10B981"/>
+<text x="82" y="383" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">p50 Latency</text>
+<rect x="164" y="374" width="10" height="10" rx="2" fill="#38BDF8"/>
+<text x="178" y="383" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">p95 Latency</text>
+<rect x="260" y="374" width="10" height="10" rx="2" fill="#F59E0B"/>
+<text x="274" y="383" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">p99 Latency</text>
+<text x="524" y="88" fill="#E2E8F0" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600">Per-Stage Compute Share at 100,000 Events</text>
+<text x="524" y="115" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">Market Simulator &amp; L2 Book</text>
+<rect x="524" y="120" width="392" height="10" rx="2" fill="#1E293B"/>
+<rect x="524" y="120" width="308.0" height="10" rx="2" fill="#38BDF8"/>
+<text x="916" y="115" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">44.7% (60.4µs/ev)</text>
+<text x="524" y="149" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">Adverse Selection (6 Signals)</text>
+<rect x="524" y="154" width="392" height="10" rx="2" fill="#1E293B"/>
+<rect x="524" y="154" width="177.8" height="10" rx="2" fill="#F59E0B"/>
+<text x="916" y="149" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">25.8% (34.8µs/ev)</text>
+<text x="524" y="183" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">Market Analysis &amp; Fair Price</text>
+<rect x="524" y="188" width="392" height="10" rx="2" fill="#1E293B"/>
+<rect x="524" y="188" width="118.5" height="10" rx="2" fill="#818CF8"/>
+<text x="916" y="183" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">17.2% (23.3µs/ev)</text>
+<text x="524" y="217" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">Inventory MTM &amp; Ledger</text>
+<rect x="524" y="222" width="392" height="10" rx="2" fill="#1E293B"/>
+<rect x="524" y="222" width="28.9" height="10" rx="2" fill="#94A3B8"/>
+<text x="916" y="217" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">4.2% (5.7µs/ev)</text>
+<text x="524" y="251" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">Strategy Quote &amp; Risk Gate</text>
+<rect x="524" y="256" width="392" height="10" rx="2" fill="#1E293B"/>
+<rect x="524" y="256" width="22.7" height="10" rx="2" fill="#A78BFA"/>
+<text x="916" y="251" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">3.3% (4.4µs/ev)</text>
+<text x="524" y="285" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">Risk &amp; Circuit Breaker Eval</text>
+<rect x="524" y="290" width="392" height="10" rx="2" fill="#1E293B"/>
+<rect x="524" y="290" width="18.6" height="10" rx="2" fill="#FB7185"/>
+<text x="916" y="285" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">2.7% (3.7µs/ev)</text>
+<text x="524" y="319" fill="#CBD5E1" font-family="ui-sans-serif, sans-serif" font-size="10.5">Order Matching &amp; Sync</text>
+<rect x="524" y="324" width="392" height="10" rx="2" fill="#1E293B"/>
+<rect x="524" y="324" width="14.5" height="10" rx="2" fill="#10B981"/>
+<text x="916" y="319" text-anchor="end" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10">2.1% (2.8µs/ev)</text>
+<rect x="28" y="424" width="904" height="28" rx="4" fill="#111A2E" stroke="#1E293B"/>
+<text x="40" y="442" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="10.5">10x Transition (10,000 → 100,000): Wall 11.38x · Throughput -12.1% · p99/p50 10.6x · RSS +100.68 MB</text>
+</svg>

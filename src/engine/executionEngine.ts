@@ -317,9 +317,13 @@ export class TradingAgentCoordinator {
     if (params.tickSize && params.tickSize > 0) {
       this.tickSize = params.tickSize;
     }
-    this.symbol = orderBook.symbol;
-    this.step = step;
-    this.timestamp = orderBook.timestamp;
+    if (typeof orderBook?.symbol === 'string' && orderBook.symbol.trim().length > 0) {
+      this.symbol = orderBook.symbol;
+    }
+    this.step = Number.isFinite(step) ? step : this.step;
+    if (typeof orderBook?.timestamp === 'string' && orderBook.timestamp.trim().length > 0) {
+      this.timestamp = orderBook.timestamp;
+    }
 
     const stratParams = this.strategy.getParameters();
     const riskControls = this.riskManager.getConfig();

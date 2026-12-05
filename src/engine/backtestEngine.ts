@@ -280,10 +280,10 @@ function replayStrategyOnTape(
       config.initialCapital * 2,
       maxInv * config.initialPrice * 1.5
     ),
-    maxDailyLoss: Math.max(config.initialCapital * 0.25, 25000),
-    maxDrawdownLimit: Math.max(config.initialCapital * 0.25, 25000),
+    maxDailyLoss: config.maxDailyLoss ?? Math.max(config.initialCapital * 0.25, 25000),
+    maxDrawdownLimit: config.maxDrawdownLimit ?? Math.max(config.initialCapital * 0.25, 25000),
     maxPermittedSpreadBps: 120,
-    maxVolatilityThresholdBps: 150,
+    maxVolatilityThresholdBps: config.maxVolatilityThresholdBps ?? 150,
     makerFeeBps: config.makerFeeBps,
     circuitBreakerEnabled: descriptor.id === 'ADVERSE_SELECTION_AWARE',
   });
@@ -322,6 +322,7 @@ function replayStrategyOnTape(
   const markoutHorizon = adverseDetector.getConfig().markoutHorizonSteps;
   const slipFactor = config.slippageBps > 0 ? config.slippageBps * 1e-4 : 0;
   let prevHalted = false;
+  let prevQuotedSpreadBps = 0;
   let nextMarkoutIdx = 0;
 
   for (const tick of tape) {
@@ -428,11 +429,28 @@ function replayStrategyOnTape(
         })
       : undefined;
 
-    const isHalted = Boolean(directive?.pauseQuoting);
+    const cbState = riskProtection.getCircuitBreakerState();
+    const tickRisk = useFullShield
+      ? riskManager.evaluateTickState({
+          step,
+          timestamp,
+          accounting: inventory.getAccountingSnapshot(markPrice),
+          volatilityBps: analysis.shortTermVolatilityBps,
+          quotedSpreadBps: prevQuotedSpreadBps,
+          circuitBreakerTripped: cbState.tripped,
+          circuitBreakerReason: cbState.reason,
+        })
+      : null;
+
+    const isHalted = Boolean(directive?.pauseQuoting || tickRisk?.haltState.halted);
     prevHalted = isHalted;
     if (isHalted) {
       haltedSteps += 1;
-      execution.cancelActiveBySide('ALL', timestamp, 'Circuit breaker halt');
+      const haltReason =
+        tickRisk?.haltState.halted && tickRisk.haltState.reason
+          ? tickRisk.haltState.reason
+          : 'Circuit breaker halt';
+      execution.cancelActiveBySide('ALL', timestamp, haltReason);
     } else if (directive) {
       if (directive.cancelVulnerableBid) {
         execution.cancelActiveBySide('BUY', timestamp, 'Vulnerable BID cancelled');
@@ -565,6 +583,7 @@ function replayStrategyOnTape(
       }
     }
 
+    prevQuotedSpreadBps = quotedSpreadBps;
     if (quotedSpreadBps > 0) {
       quotedSpreadSum += quotedSpreadBps;
       quotedSpreadSamples += 1;
@@ -806,6 +825,232 @@ export function runDeterministicBacktest(
 
   return {
     runId: `${reproducibilityHash}-${config.seed}-${config.durationSteps}`,
+    reproducibilityHash,
+    executedAt: new Date().toISOString(),
+    elapsedMs,
+    config,
+    marketSummary,
+    benchmarkAssumptions,
+    strategies,
+    marketToxicitySeries,
+  };
+}
+
+export interface SampleMarketEventRecord {
+  step: number;
+  timestamp: string;
+  referencePrice: number;
+  midPrice: number;
+  bestBid: number;
+  bestAsk: number;
+  spreadBps: number;
+  topBids: Array<{ price: number; size: number; orderCount?: number }>;
+  topAsks: Array<{ price: number; size: number; orderCount?: number }>;
+  trades: MarketTrade[];
+}
+
+/**
+ * Replays an external recorded JSON market event sequence (such as data/sample_market_data.json)
+ * through the exact same live analysis, adverse-selection, risk, execution, and 4-strategy engine.
+ */
+export function runBacktestOnSampleEvents(params: {
+  events: SampleMarketEventRecord[];
+  config: Partial<BacktestConfig>;
+  sourceLabel?: string;
+}): BacktestRunResult {
+  const { events, sourceLabel = 'data/sample_market_data.json' } = params;
+  if (!Array.isArray(events) || events.length < 2) {
+    throw new RangeError('Recorded market tape must contain at least 2 market events.');
+  }
+
+  const startMs = Date.now();
+  const firstEvent = events[0];
+  const config: BacktestConfig = {
+    ...DEFAULT_BACKTEST_CONFIG,
+    ...params.config,
+    durationSteps: events.length - 1,
+    initialPrice: firstEvent.midPrice > 0 ? firstEvent.midPrice : DEFAULT_BACKTEST_CONFIG.initialPrice,
+  };
+
+  const analysisEngine = new MarketAnalysisEngine();
+  const marketDetector = new AdverseSelectionDetector();
+  analysisEngine.reset(config.symbol);
+  marketDetector.reset();
+
+  const tape: RecordedMarketTick[] = [];
+  let highPrice = Number.NEGATIVE_INFINITY;
+  let lowPrice = Number.POSITIVE_INFINITY;
+  let totalMarketTrades = 0;
+  let totalMarketVolume = 0;
+  let informedMarketTrades = 0;
+  let spreadBpsSum = 0;
+  let volBpsSum = 0;
+  let peakToxicityScore = 0;
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    const step = Number.isInteger(ev.step) ? ev.step : i;
+    const timestamp = typeof ev.timestamp === 'string' && ev.timestamp.length > 0
+      ? ev.timestamp
+      : `09:30:${String(i).padStart(2, '0')}.000`;
+
+    let bidCum = 0;
+    const bids = (ev.topBids ?? [])
+      .filter((l) => Number.isFinite(l.price) && l.price > 0 && Number.isFinite(l.size) && l.size > 0)
+      .sort((a, b) => b.price - a.price)
+      .map((l) => {
+        bidCum += l.size;
+        return {
+          price: l.price,
+          size: l.size,
+          total: bidCum,
+          orderCount: l.orderCount ?? Math.max(1, Math.round(l.size / 25)),
+        };
+      });
+
+    let askCum = 0;
+    const asks = (ev.topAsks ?? [])
+      .filter((l) => Number.isFinite(l.price) && l.price > 0 && Number.isFinite(l.size) && l.size > 0)
+      .sort((a, b) => a.price - b.price)
+      .map((l) => {
+        askCum += l.size;
+        return {
+          price: l.price,
+          size: l.size,
+          total: askCum,
+          orderCount: l.orderCount ?? Math.max(1, Math.round(l.size / 25)),
+        };
+      });
+
+    const bestBid = bids[0]?.price ?? ev.bestBid;
+    const bestAsk = asks[0]?.price ?? ev.bestAsk;
+    const midPrice =
+      Number.isFinite(bestBid) && Number.isFinite(bestAsk) && bestBid > 0 && bestAsk > bestBid
+        ? Number(((bestBid + bestAsk) / 2).toFixed(4))
+        : ev.midPrice;
+    const spread = Math.max(0, Number((bestAsk - bestBid).toFixed(4)));
+    const spreadBps = midPrice > 0 ? Number(((spread / midPrice) * 10000).toFixed(2)) : 0;
+
+    const totalBidVol = bids.reduce((sum, l) => sum + l.size, 0);
+    const totalAskVol = asks.reduce((sum, l) => sum + l.size, 0);
+    const imbalance =
+      totalBidVol + totalAskVol > 0
+        ? Number(((totalBidVol - totalAskVol) / (totalBidVol + totalAskVol)).toFixed(4))
+        : 0;
+
+    const orderBook: OrderBookSnapshot = {
+      symbol: config.symbol,
+      timestamp,
+      sequence: step,
+      midPrice,
+      spread,
+      spreadBps,
+      imbalance,
+      bids,
+      asks,
+    };
+
+    const stepTrades: MarketTrade[] = Array.isArray(ev.trades) ? ev.trades : [];
+    const analysis = analysisEngine.ingest(orderBook, stepTrades, step);
+    const tox = marketDetector.evaluate({
+      step,
+      timestamp,
+      analysis,
+      stepTrades,
+      recentFills: [],
+    });
+
+    tape.push({
+      step,
+      timestamp,
+      orderBook,
+      analysis,
+      stepTrades,
+      referencePrice: ev.referencePrice ?? midPrice,
+      marketToxicityScore: tox.toxicityScore,
+    });
+
+    highPrice = Math.max(highPrice, midPrice);
+    lowPrice = Math.min(lowPrice, midPrice);
+    spreadBpsSum += spreadBps;
+    volBpsSum += analysis.shortTermVolatilityBps;
+    peakToxicityScore = Math.max(peakToxicityScore, tox.toxicityScore);
+
+    for (const tr of stepTrades) {
+      totalMarketTrades += 1;
+      totalMarketVolume += tr.quantity;
+      if (tr.flowType === 'INFORMED') {
+        informedMarketTrades += 1;
+      }
+    }
+  }
+
+  const startPrice = tape[0].orderBook.midPrice;
+  const endPrice = tape[tape.length - 1].orderBook.midPrice;
+  const priceChangePct = startPrice > 0 ? ((endPrice - startPrice) / startPrice) * 100 : 0;
+
+  const marketSummary: BacktestMarketSummary = {
+    symbol: config.symbol,
+    scenario: config.scenario,
+    seed: config.seed,
+    durationSteps: config.durationSteps,
+    startPrice: Number(startPrice.toFixed(4)),
+    endPrice: Number(endPrice.toFixed(4)),
+    priceChangePct: Number(priceChangePct.toFixed(2)),
+    highPrice: Number(highPrice.toFixed(4)),
+    lowPrice: Number(lowPrice.toFixed(4)),
+    totalMarketTrades,
+    totalMarketVolume,
+    informedMarketTrades,
+    informedFlowPct:
+      totalMarketTrades > 0
+        ? Number(((informedMarketTrades / totalMarketTrades) * 100).toFixed(1))
+        : 0,
+    avgMarketSpreadBps: Number((spreadBpsSum / tape.length).toFixed(2)),
+    avgVolatilityBps: Number((volBpsSum / tape.length).toFixed(2)),
+    peakToxicityScore: Number(peakToxicityScore.toFixed(3)),
+  };
+
+  const strategies = BACKTEST_STRATEGY_CATALOG.map((desc) =>
+    replayStrategyOnTape(desc, config, tape)
+  );
+
+  const marketToxicitySeries = tape.map((t) => ({
+    step: t.step,
+    timestamp: t.timestamp.slice(0, 8),
+    midPrice: Number(t.orderBook.midPrice.toFixed(4)),
+    toxicityScore: Number(t.marketToxicityScore.toFixed(3)),
+    volatilityBps: Number(t.analysis.shortTermVolatilityBps.toFixed(2)),
+    marketSpreadBps: Number(t.orderBook.spreadBps.toFixed(2)),
+    informedStepTrades: t.stepTrades.filter((tr) => tr.flowType === 'INFORMED').length,
+    totalStepTrades: t.stepTrades.length,
+  }));
+
+  const fingerprintPayload = JSON.stringify({
+    sourceLabel,
+    config,
+    outcomes: strategies.map((s) => ({
+      id: s.strategyId,
+      net: s.metrics.totalNetPnl,
+      real: s.metrics.realizedPnl,
+      trades: s.metrics.numberOfTrades,
+      dd: s.metrics.maxDrawdown,
+      finalInv: s.metrics.finalInventory,
+    })),
+  });
+  const reproducibilityHash = `BT-${fnv1aHex(fingerprintPayload)}`;
+
+  const benchmarkAssumptions: string[] = [
+    `External Recorded Tape Replay: Loaded ${tape.length} recorded L2 order-book and trade snapshots from ${sourceLabel} (scenario=${config.scenario}, seed=${config.seed}) and recomputed fair price and toxicity live from raw L2 depth and trade flow.`,
+    `Zero Lookahead Matching: Orders posted on tick t activate for matching starting on tick t+1 with deterministic adverse slippage (${config.slippageBps.toFixed(2)} bps) and passive maker fee (${config.makerFeeBps.toFixed(2)} bps).`,
+    `Full Live Risk Parity: Full Adversarial MM evaluates RiskManagementEngine hard daily-loss, drawdown, volatility, and circuit-breaker halts on every tick identically to the live trading terminal.`,
+    `Strict Realized vs. Unrealized Separation: Realized P&L reflects only closed/flipped inventory via VWAP cost basis; open inventory is marked to final mid-price and reported separately.`,
+  ];
+
+  const elapsedMs = Math.max(1, Date.now() - startMs);
+
+  return {
+    runId: `${reproducibilityHash}-SAMPLE-${config.durationSteps}`,
     reproducibilityHash,
     executedAt: new Date().toISOString(),
     elapsedMs,

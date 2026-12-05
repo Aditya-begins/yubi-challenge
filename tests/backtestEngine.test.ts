@@ -174,4 +174,20 @@ describe('Phase 7 Deterministic Multi-Strategy Backtesting Engine', () => {
       assert.ok(generated.marketSummary.highPrice >= generated.marketSummary.lowPrice);
     }
   });
+
+  it('enforces RiskManagementEngine hard volatility/loss halts inside ADVERSE_SELECTION_AWARE backtest replay', () => {
+    const tightVolResult = runDeterministicBacktest({
+      ...DEFAULT_BACKTEST_CONFIG,
+      scenario: 'HIGH_VOLATILITY',
+      durationSteps: 100,
+      seed: 42019,
+      maxVolatilityThresholdBps: 5, // Tight threshold -> must trigger RiskManagementEngine VOLATILITY_THRESHOLD halt
+    });
+    const full = tightVolResult.strategies.find(
+      (s) => s.strategyId === 'ADVERSE_SELECTION_AWARE'
+    )!;
+    assert.ok(full.metrics.haltedSteps > 0, 'Expected RiskManagementEngine volatility halt during replay');
+    assert.equal(full.metrics.isInternallyConsistent, true);
+    assert.ok(full.metrics.maxInventory <= DEFAULT_BACKTEST_CONFIG.maxInventoryLimit);
+  });
 });

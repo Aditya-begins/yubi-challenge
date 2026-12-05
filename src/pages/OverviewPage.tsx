@@ -140,19 +140,18 @@ export function OverviewPage({
     return alerts.filter((a) => a.severity === alertFilter);
   }, [alerts, alertFilter]);
 
-  const livePriceSeries = useMemo(() => {
-    if (analysisState.history.length >= 2) {
-      return analysisState.history.map((pt) => ({
+  const livePriceSeries = useMemo(
+    () =>
+      analysisState.history.map((pt) => ({
         step: pt.step,
         timestamp: pt.timestamp.slice(0, 8),
         midPrice: pt.midPrice,
         fairPrice: pt.fairPrice,
         bestBid: pt.bestBid,
         bestAsk: pt.bestAsk,
-      }));
-    }
-    return snapshot.priceSeries;
-  }, [analysisState.history, snapshot.priceSeries]);
+      })),
+    [analysisState.history]
+  );
 
   const tradeColumns: DataTableColumn<ExecutedTrade>[] = [
     {

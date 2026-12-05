@@ -517,6 +517,147 @@ describe('Market Data & Simulator API Integration', () => {
     });
     assert.equal(badRes.status, 400);
   });
+
+  it('propagates all 8 Settings fields to live simulator, strategy, risk controls, and adverse selection engines', async () => {
+    const customSettings = {
+      symbol: 'YUBI-AUDIT-5Y',
+      seed: 13579,
+      tickSize: 0.05,
+      lotSize: 35,
+      baseSpreadBps: 10,
+      maxInventory: 250,
+      maxDrawdownPct: 1.5,
+      toxicityThreshold: 0.7,
+    };
+
+    const putRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(customSettings),
+    });
+    assert.equal(putRes.status, 200);
+    const putBody = (await putRes.json()) as {
+      settings: import('../src/engine/types.ts').SimulationSettings;
+    };
+    assert.equal(putBody.settings.symbol, 'YUBI-AUDIT-5Y');
+    assert.equal(putBody.settings.seed, 13579);
+    assert.equal(putBody.settings.tickSize, 0.05);
+    assert.equal(putBody.settings.lotSize, 35);
+    assert.equal(putBody.settings.baseSpreadBps, 10);
+    assert.equal(putBody.settings.maxInventory, 250);
+    assert.equal(putBody.settings.maxDrawdownPct, 1.5);
+    assert.equal(putBody.settings.toxicityThreshold, 0.7);
+
+    const [mktRes, stratRes, riskRes, snapRes] = await Promise.all([
+      fetch(`${baseUrl}/api/market/state`),
+      fetch(`${baseUrl}/api/strategy/state`),
+      fetch(`${baseUrl}/api/risk/state`),
+      fetch(`${baseUrl}/api/dashboard/snapshot`),
+    ]);
+    const mkt = (await mktRes.json()) as import('../src/engine/types.ts').MarketSimulatorState;
+    const strat = (await stratRes.json()) as import('../src/engine/types.ts').TradingAgentState;
+    const risk = (await riskRes.json()) as import('../src/engine/types.ts').ExecutionRiskState;
+    const snap = (await snapRes.json()) as import('../src/engine/types.ts').DashboardSnapshot;
+
+    // Verify all 8 parameters genuinely took effect in the backend engines
+    assert.equal(mkt.config.symbol, 'YUBI-AUDIT-5Y');
+    assert.equal(mkt.config.seed, 13579);
+    assert.equal(mkt.config.tickSize, 0.05);
+    assert.equal(strat.config.baseQuoteSize, 35);
+    assert.equal(strat.config.baseHalfSpreadBps, 5);
+    assert.equal(strat.config.maxLongInventory, 250);
+    assert.equal(strat.config.maxShortInventory, 250);
+    assert.equal(risk.riskControls.maxInventoryLimit, 250);
+    assert.equal(risk.riskControls.maxDrawdownLimit, 1500);
+    assert.equal(risk.config.highThreshold, 0.7);
+
+    // Verify Step-0 dashboard snapshot contains strictly 1 live point (zero Phase 1 placeholder data)
+    assert.equal(snap.isPlaceholder, false);
+    assert.equal(snap.priceSeries.length, 1);
+    assert.equal(snap.priceSeries[0].step, 0);
+
+    // Reset restores baseline defaults across all engines
+    const resetRes = await fetch(`${baseUrl}/api/settings/reset`, { method: 'POST' });
+    assert.equal(resetRes.status, 200);
+    const afterResetStrat = (await (
+      await fetch(`${baseUrl}/api/strategy/state`)
+    ).json()) as import('../src/engine/types.ts').TradingAgentState;
+    assert.equal(afterResetStrat.config.mode, 'BALANCED');
+  });
+
+  it('replays bundled data/sample_market_data.json through all 4 strategies via POST /api/backtest/replay-sample', async () => {
+    const res = await fetch(`${baseUrl}/api/backtest/replay-sample`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario: 'TOXIC_FLOW', initialCapital: 100000, maxInventoryLimit: 300 }),
+    });
+    assert.equal(res.status, 200);
+    const result = (await res.json()) as import('../src/engine/types.ts').BacktestRunResult;
+    assert.equal(result.strategies.length, 4);
+    assert.equal(result.marketSummary.scenario, 'TOXIC_FLOW');
+    assert.ok(result.runId.includes('SAMPLE'));
+    assert.ok(
+      result.benchmarkAssumptions.some((a) => a.includes('data/sample_market_data.json'))
+    );
+    for (const strat of result.strategies) {
+      assert.equal(strat.metrics.isInternallyConsistent, true);
+      assert.ok(strat.metrics.maxInventory <= 300);
+    }
+  });
+
+  it('loads sample synthetic market data automatically at startup when loadSampleDataOnStartup is enabled', async () => {
+    const app = express();
+    app.use(express.json());
+    const bundle = createApiRouterWithServices({
+      loadSampleDataOnStartup: true,
+      sampleDataPath: 'data/sample_market_data.json',
+      sampleScenario: 'TOXIC_FLOW',
+      warmupSteps: 20,
+    });
+    app.use('/api', bundle.router);
+
+    const startupServer = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const addr = startupServer.address() as AddressInfo;
+      const url = `http://127.0.0.1:${addr.port}`;
+
+      assert.equal(bundle.startupSample.loaded, true);
+      assert.equal(bundle.startupSample.eventCount, 251);
+      assert.equal(bundle.startupSample.scenario, 'TOXIC_FLOW');
+
+      const healthRes = await fetch(`${url}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const health = (await healthRes.json()) as {
+        sampleDataLoaded: boolean;
+        sampleDataEvents: number;
+        hasBacktestRun: boolean;
+        simulatorStep: number;
+        accountingConsistent: boolean;
+      };
+      assert.equal(health.sampleDataLoaded, true);
+      assert.equal(health.sampleDataEvents, 251);
+      assert.equal(health.hasBacktestRun, true);
+      assert.equal(health.simulatorStep, 20);
+      assert.equal(health.accountingConsistent, true);
+
+      const latestRes = await fetch(`${url}/api/backtest/latest`);
+      const latest = (await latestRes.json()) as {
+        hasRun: boolean;
+        result: { runId: string; strategies: unknown[] } | null;
+      };
+      assert.equal(latest.hasRun, true);
+      assert.ok(latest.result?.runId.includes('SAMPLE'));
+      assert.equal(latest.result?.strategies.length, 4);
+    } finally {
+      bundle.marketService.dispose();
+      await new Promise<void>((resolve, reject) => {
+        startupServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
 });
+
 
 

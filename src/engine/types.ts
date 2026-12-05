@@ -733,6 +733,9 @@ export interface BacktestConfig {
   slippageBps: number;
   tickSize: number;
   initialPrice: number;
+  maxDailyLoss?: number;
+  maxDrawdownLimit?: number;
+  maxVolatilityThresholdBps?: number;
 }
 
 export interface BacktestStrategyMetrics {

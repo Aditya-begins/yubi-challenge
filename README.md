@@ -131,9 +131,9 @@ YubiMM solves this by combining:
 | Layer | Technology |
 |---|---|
 | Frontend | React `19.3.1`, TypeScript `7.0.2`, Vite `8.4.1`, Tailwind CSS `4.3.5`, Lucide Icons `0.546.0` |
-| Backend | Node.js `v22+`, Express `4.22.3`, `tsx` `4.23.15`, `dotenv` `17.4.2` |
-| Testing & Tooling | Node built-in test runner (`node:test` + `tsx --test`), `tsc --noEmit` |
-| Containerization | Multi-stage `Dockerfile` (`node:22-alpine`, non-root `node` user, `/api/health` check) |
+| Backend | Node.js `22.23.5` (pinned via `.nvmrc`, `.node-version`, `package.json#engines`), Express `4.22.3`, `tsx` `4.23.15`, `dotenv` `17.4.2` |
+| Testing & Tooling | Node built-in test runner (`node:test` + `tsx --test`), `tsc --noEmit`, GNU `Makefile` |
+| Containerization | Multi-stage `Dockerfile` (`node:22.23.5-alpine`, non-root `node` user, `0.0.0.0:$PORT`, PORT-aware `/api/health` check) |
 
 ---
 
@@ -166,39 +166,64 @@ YubiMM solves this by combining:
 
 ---
 
-## 7. Installation
+## 7. Installation & Environment Configuration
 
-**Prerequisites:** Node.js `>= 22.14.0` and npm `>= 10`.
+**Pinned Runtime:** Node.js `22.23.5` (`.nvmrc`, `.node-version`, `package.json#engines`) and npm `>= 10.0.0`. All dependencies in `package.json` are pinned to exact versions and synchronized with `package-lock.json`.
 
 ```bash
+# Optional: copy placeholder environment configuration (never commit .env or private keys)
+cp .env.example .env
+
+# Deterministic dependency installation from package-lock.json
 npm ci
 ```
 
+Private environment files (`.env`, `.env.*`), keys (`*.pem`, `*.key`), and `secrets/` are excluded from both Git (`.gitignore`) and Docker builds (`.dockerignore`).
+
 ---
 
-## 8. One-Command Execution
+## 8. One-Command Production Execution (`make run`)
 
-### Local One-Command Build & Start (Under 10 Seconds)
-
-```bash
-npm ci && npm run demo
-```
-
-This single command installs pinned dependencies from `package-lock.json`, compiles the production Vite frontend bundle (`dist/`), and launches the Express API + static UI server on `http://localhost:3000`.
-
-### Docker Execution
+### Single-Command Launch (Targets <3-Minute Yubi Startup Requirement)
 
 ```bash
-docker build -t yubimm:1.0.0 . && docker run --rm -p 3000:3000 yubimm:1.0.0
+make run
 ```
+
+`make run` automatically:
+1. Detects whether a Docker daemon is available; if running, executes `docker build -t yubimm:1.0.0 .` and launches the container bound to `0.0.0.0:${PORT:-3000}` with `LOAD_SAMPLE_DATA_ON_STARTUP=true`.
+2. When no Docker daemon is present, falls back cleanly to the pinned local production pipeline: `npm ci && npm run build && NODE_ENV=production HOST=0.0.0.0 PORT=3000 LOAD_SAMPLE_DATA_ON_STARTUP=true node server.ts`.
+3. Hydrates the backend at startup from `data/sample_market_data.json` (`TOXIC_FLOW`, 251 events), runs a deterministic 20-tick simulator warmup, and evaluates all 4 backtesting strategies so the dashboard is immediately populated.
+
+### Explicit Local & Docker Commands
+
+```bash
+# Pinned local production build & launch (override port via PORT=8080)
+make run-local PORT=3000
+
+# Explicit Docker build & container startup on a Docker-enabled host
+make docker-build
+make docker-run PORT=3000
+```
+
+### Verified Execution Result
+
+- **Verified Command:** `make run PORT=3199` (executed on Linux `4.19.0-gvisor` x64, Node `v22.23.5`, npm `10.9.9`)
+- **Measured End-to-End Startup Time:** **10 seconds** (well within the 180-second Yubi target: `npm ci` + `vite build` in `715 ms` + sample data bootstrap + live HTTP readiness)
+- **Verified Runtime Probes:**
+  - `GET /api/health` → `HTTP 200` (`status: "ok"`, `sampleDataLoaded: true`, `sampleDataSource: "data/sample_market_data.json"`, `sampleDataEvents: 251`, `hasBacktestRun: true`, `simulatorStep: 20`, `accountingConsistent: true`)
+  - `GET /` → `HTTP 200` (`<title>YubiMM — Adversarial Market-Making Agent</title>`)
+  - `GET /api/backtest/latest` → `HTTP 200` (`hasRun: true`, `runId: "BT-1C81DA55-SAMPLE-250"`, `strategies: 4`)
+  - `GET /api/dashboard/snapshot` → `HTTP 200` (`isPlaceholder: false`, `priceSeriesLen: 21`)
+  - `GET /api/benchmarks/latest` → `HTTP 200` (`hasReport: true`, `hash: "BM-C34DC952"`, `rows: 20`)
+- **Docker Verification Note:** `docker` CLI/daemon is not installed in the gVisor build sandbox (`docker: not found`), so the container build could not be executed inside this sandbox. All Dockerfile runtime steps (`npm ci`, `npm run build`, `npm ci --omit=dev --dry-run`, `NODE_ENV=production HOST=0.0.0.0 PORT=<port> node server.ts`, and healthcheck probe) were verified directly on Node `v22.23.5`; run `make docker-build && make docker-run` on any Docker-enabled host to build and run the container image.
 
 ### 3-Minute Evaluation Demo Walkthrough
 
-1. Open **`http://localhost:3000`** — Overview shows all 11 live KPIs (Market Price, Fair Price, Bid/Ask, Spread, Inventory, Net P&L, Daily Loss Utilization, Active Orders, Trades, Toxicity Level) with explicit **SIMULATED** provenance badge.
+1. Open **`http://localhost:3000`** — Overview displays all 11 live KPIs pre-hydrated from the sample evaluation provenance with an explicit **SIMULATED** badge.
 2. Click **Start** in the Overview or **Live Simulator** tab, switch scenario to **Toxic Order Flow**, and observe live L2 Order Book depth, rising toxicity score, spread widening, vulnerable-side quote cancellation, and circuit breaker protection.
-3. Open **Trading Strategy** and **Risk Management** to inspect live reservation-price skew, risk adjustments, circuit breaker status, and double-entry accounting reconciliation.
-4. Open **Backtesting**, click **Run 4-Strategy Backtest** (default `TOXIC_FLOW`, `seed=42019`, `250` ticks), and compare Net P&L, Max Drawdown, Inventory, and Post-Fill Markout across all 4 strategies on the exact same market tape.
-5. Inspect offline sample artifacts in `data/sample_market_data.json` and `data/sample_backtest_results.json` (regenerable anytime via `npm run generate:sample-data`).
+3. Open **Trading Strategy** and **Risk Management** to inspect reservation-price skew, risk adjustments, circuit breaker status, and double-entry accounting reconciliation.
+4. Open **Backtesting** to inspect the pre-loaded 4-strategy evaluation on `data/sample_market_data.json` or switch to the **Quantitative Benchmark Suite** tab for the 5-scenario × 4-strategy matrix, 1k/10k/100k scaling charts, and JSON/CSV/SVG exports.
 
 ---
 
@@ -207,16 +232,20 @@ docker build -t yubimm:1.0.0 . && docker run --rm -p 3000:3000 yubimm:1.0.0
 - **Controls:** Start, Pause, Resume, Single Step, and Reset (`seed`, `scenario`, `speedMs`).
 - **Scenarios:** `NORMAL`, `BULLISH`, `BEARISH`, `HIGH_VOLATILITY`, `TOXIC_FLOW`.
 - **Reproducibility:** Resetting with the same `seed` and `scenario` produces bit-identical market prices, L2 depth, trades, and agent decisions.
-- **API Endpoints:** `GET /api/health`, `GET /api/market/state`, `POST /api/market/control`, `POST /api/market/step`, `GET /api/analysis/state`, `GET /api/strategy/state`, `GET /api/risk/state`, `POST /api/risk/pause`, `POST /api/risk/resume`, `POST /api/backtest/run`.
+- **API Endpoints:** `GET /api/health`, `GET /api/market/state`, `POST /api/market/start`, `POST /api/market/pause`, `POST /api/market/step`, `GET /api/analysis/state`, `GET /api/strategy/state`, `GET /api/risk/state`, `POST /api/backtest/run`, `POST /api/backtest/replay-sample`, `GET /api/benchmarks/latest`, `POST /api/benchmarks/run`, `GET /api/benchmarks/export/:format`.
 
 ---
 
-## 10. Backtesting Instructions
+## 10. Backtesting & Benchmarking Instructions
 
-Run backtests from the **Backtesting** tab in the UI or via API (`POST /api/backtest/run`) or regenerate offline sample artifacts:
+Run single-scenario backtests or the full quantitative benchmark suite from the **Backtesting** tab, API, or CLI:
 
 ```bash
+# Regenerate offline sample synthetic market data
 npm run generate:sample-data
+
+# Run full reproducible 5-scenario x 4-strategy + 1k/10k/100k scaling benchmark suite (exports ./benchmarks/)
+npm run benchmark
 ```
 
 Configurable inputs: `initialCapital`, `startingInventory`, `durationSteps`, `seed`, `scenario`, `strategyMode`, `baseHalfSpreadBps`, `maxInventoryLimit`, `makerFeeBps`, and `slippageBps`. Every strategy replays the identical seeded market tape using the same core engine modules as the live simulator.
@@ -226,13 +255,13 @@ Configurable inputs: `initialCapital`, `startingInventory`, `durationSteps`, `se
 ## 11. Testing Instructions
 
 ```bash
-# Run full test suite (79 tests across 18 suites: unit, integration, API & 12 stress scenarios)
+# Run full automated test suite (110 tests across 22 suites: unit, integration, PS3 invariants, API & benchmarks)
 npm test
 
 # Type-check entire codebase with zero errors
 npm run lint
 
-# Run real headless performance benchmarks (1k, 10k, 100k events)
+# Run reproducible quantitative benchmarks (5 scenarios x 4 strategies + 1k, 10k, 100k events)
 npm run benchmark
 ```
 

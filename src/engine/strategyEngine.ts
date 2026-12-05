@@ -163,6 +163,7 @@ interface RestingQuoteSnapshot {
   bidSize: number;
   askSize: number;
   quoteStatus: QuoteStatusLabel;
+  tickSize: number;
 }
 
 export class MarketMakingStrategyEngine {
@@ -260,6 +261,7 @@ export class MarketMakingStrategyEngine {
         inventory,
         volatilityBps: 0,
         marketSpread: 0,
+        tickSize: safeTick,
         riskStatus,
         bidPrice: null,
         askPrice: null,
@@ -484,6 +486,7 @@ export class MarketMakingStrategyEngine {
         bidSize: proposedBidSize,
         askSize: proposedAskSize,
         quoteStatus,
+        tickSize: safeTick,
       };
     } else if (this.lastPosted) {
       this.quoteRefreshSkips += 1;
@@ -557,6 +560,10 @@ export class MarketMakingStrategyEngine {
 
     const prev = this.lastPosted;
     const threshold = Math.max(1, this.params.quoteRefreshThresholdTicks) * candidate.tickSize;
+
+    if (prev.tickSize !== candidate.tickSize) {
+      return { refresh: true, reason: `Tick size changed (${prev.tickSize} -> ${candidate.tickSize})` };
+    }
 
     if (prev.riskStatus !== candidate.riskStatus) {
       return { refresh: true, reason: `Risk status changed (${prev.riskStatus} -> ${candidate.riskStatus})` };

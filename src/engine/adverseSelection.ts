@@ -511,7 +511,11 @@ export class RiskProtectionEngine {
     maxInventoryLimit: number;
   }): ProtectionDirective {
     const { snapshot, currentDrawdown, inventory, maxInventoryLimit } = params;
-    const { step, timestamp, toxicityScore, regime, dominantThreatSide } = snapshot;
+    const { step, toxicityScore, regime, dominantThreatSide } = snapshot;
+    const timestamp =
+      typeof snapshot.timestamp === 'string' && snapshot.timestamp.length > 0
+        ? snapshot.timestamp
+        : '09:30:00.000';
 
     // 1. Update Circuit Breaker state machine
     if (this.config.circuitBreakerEnabled) {

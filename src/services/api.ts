@@ -16,6 +16,7 @@ import type {
   TradingAgentState,
 } from '../engine/types.ts';
 import type { BacktestStrategyDescriptor } from '../engine/backtestEngine.ts';
+import type { QuantitativeBenchmarkReport } from '../engine/benchmarkTypes.ts';
 
 async function parseJsonResponse<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => null);
@@ -311,5 +312,49 @@ export async function runBacktest(config: BacktestConfig): Promise<BacktestRunRe
   });
   return parseJsonResponse<BacktestRunResult>(res);
 }
+
+export async function replaySampleBacktest(payload: {
+  scenario?: MarketScenarioId;
+  initialCapital?: number;
+  maxInventoryLimit?: number;
+  baseHalfSpreadBps?: number;
+  makerFeeBps?: number;
+  slippageBps?: number;
+}): Promise<BacktestRunResult> {
+  const res = await fetch('/api/backtest/replay-sample', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<BacktestRunResult>(res);
+}
+
+// ---- Quantitative Benchmarking Framework API Client (Simulated) ----
+
+export interface LatestBenchmarkResponse {
+  hasReport: boolean;
+  report: QuantitativeBenchmarkReport | null;
+}
+
+export async function fetchLatestBenchmarkReport(): Promise<LatestBenchmarkResponse> {
+  const res = await fetch('/api/benchmarks/latest');
+  return parseJsonResponse<LatestBenchmarkResponse>(res);
+}
+
+export async function runBenchmarkSuite(payload: {
+  scenarioEvents?: number;
+  include100k?: boolean;
+  makerFeeBps?: number;
+  slippageBps?: number;
+  maxInventoryLimit?: number;
+}): Promise<QuantitativeBenchmarkReport> {
+  const res = await fetch('/api/benchmarks/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<QuantitativeBenchmarkReport>(res);
+}
+
 
 

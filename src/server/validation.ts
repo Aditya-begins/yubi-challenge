@@ -611,6 +611,14 @@ export function validateBacktestConfig(
     body.tickSize === undefined ? 0.01 : checkFloat('tickSize', 0.0001, 100);
   const initialPrice =
     body.initialPrice === undefined ? 100 : checkFloat('initialPrice', 1, 1000000);
+  const maxDailyLoss =
+    body.maxDailyLoss === undefined ? undefined : checkFloat('maxDailyLoss', 1, 10000000);
+  const maxDrawdownLimit =
+    body.maxDrawdownLimit === undefined ? undefined : checkFloat('maxDrawdownLimit', 1, 10000000);
+  const maxVolatilityThresholdBps =
+    body.maxVolatilityThresholdBps === undefined
+      ? undefined
+      : checkFloat('maxVolatilityThresholdBps', 1, 1000);
 
   if (errors.length > 0) {
     return { ok: false, errors };
@@ -633,6 +641,9 @@ export function validateBacktestConfig(
       slippageBps,
       tickSize,
       initialPrice,
+      ...(maxDailyLoss !== undefined ? { maxDailyLoss } : {}),
+      ...(maxDrawdownLimit !== undefined ? { maxDrawdownLimit } : {}),
+      ...(maxVolatilityThresholdBps !== undefined ? { maxVolatilityThresholdBps } : {}),
     },
   };
 }

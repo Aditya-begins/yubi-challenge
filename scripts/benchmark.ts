@@ -1,166 +1,168 @@
 /**
- * Phase 9 Performance Benchmark Suite — YubiMM End-to-End Quantitative Pipeline.
+ * Reproducible Quantitative Benchmark CLI Runner for YubiMM.
  *
- * Benchmarks real wall-clock runtime, throughput (events/sec), per-event latency
- * percentiles (avg, p50, p95, p99), and Node.js memory usage (RSS & Heap delta)
- * across 1,000, 10,000, and 100,000 market events through the complete live pipeline:
- *   SyntheticMarketSimulator -> MarketAnalysisEngine -> TradingAgentCoordinator
- *   (StrategyEngine + SimulatedOrderExecutionEngine + InventoryManager
- *    + AdverseSelectionDetector + RiskProtectionEngine + RiskManagementEngine)
+ * Usage:
+ *   npm run benchmark                       -> Full suite (5 scenarios x 4 strategies @ 1,000 events,
+ *                                              multi-scale 4-strategy 1k & 10k, streaming 1k/10k/100k)
+ *   npm run benchmark -- --quick            -> Fast validation run (250 scenario events, 1k/10k scaling)
+ *   npm run benchmark -- --events=2000      -> Custom scenario event count
+ *   npm run benchmark -- --workloads=1000,10000,100000
  *
- * All measurements are live, reproducible, and never fabricated.
+ * Exports real measured artifacts into ./benchmarks/:
+ *   - benchmarks/benchmark_results.json
+ *   - benchmarks/strategy_comparison.csv
+ *   - benchmarks/workload_scaling.csv
+ *   - benchmarks/benchmark_report.md
+ *   - benchmarks/charts/net_pnl_by_scenario.svg
+ *   - benchmarks/charts/drawdown_and_inventory.svg
+ *   - benchmarks/charts/spread_capture_and_markout.svg
+ *   - benchmarks/charts/workload_scaling_bottlenecks.svg
  */
 
-import os from 'node:os';
-import { performance } from 'node:perf_hooks';
-import { TradingAgentCoordinator } from '../src/engine/executionEngine.ts';
-import { MarketAnalysisEngine } from '../src/engine/marketAnalysis.ts';
-import { SyntheticMarketSimulator } from '../src/engine/marketSimulator.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { runQuantitativeBenchmarkSuite } from '../src/engine/benchmarkEngine.ts';
+import {
+  buildBenchmarkMarkdownReport,
+  buildStrategyComparisonCsv,
+  buildWorkloadScalingCsv,
+  generateDrawdownInventorySvg,
+  generateNetPnlByScenarioSvg,
+  generateSpreadCaptureMarkoutSvg,
+  generateWorkloadScalingBottlenecksSvg,
+} from '../src/engine/benchmarkExport.ts';
 
-interface BenchmarkResult {
-  events: number;
-  elapsedMs: number;
-  eventsPerSec: number;
-  avgLatencyUs: number;
-  p50LatencyUs: number;
-  p95LatencyUs: number;
-  p99LatencyUs: number;
-  maxLatencyUs: number;
-  totalFills: number;
-  totalOrdersCreated: number;
-  finalInventory: number;
-  accountingConsistent: boolean;
-  rssBeforeMb: number;
-  rssAfterMb: number;
-  heapBeforeMb: number;
-  heapAfterMb: number;
-  heapDeltaMb: number;
-}
+function parseArgs(argv: string[]) {
+  const quick = argv.includes('--quick');
+  let scenarioEvents = quick ? 250 : 1000;
+  let workloads = quick ? [1000, 10000] : [1000, 10000, 100000];
+  let multiScaleStrategyEvents = quick ? [250, 1000] : [1000, 10000];
 
-function percentile(sorted: number[], p: number): number {
-  if (sorted.length === 0) return 0;
-  const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * p));
-  return sorted[idx];
-}
-
-function runWorkload(events: number, seed: number): BenchmarkResult {
-  const sim = new SyntheticMarketSimulator({
-    symbol: 'YUBI-BOND-10Y',
-    seed,
-    scenario: 'TOXIC_FLOW',
-    speedMs: 500,
-    initialPrice: 100,
-    tickSize: 0.01,
-    depthLevels: 10,
-  });
-  const analysis = new MarketAnalysisEngine();
-  const coord = new TradingAgentCoordinator(
-    { mode: 'BALANCED', maxLongInventory: 400, maxShortInventory: 400 },
-    { circuitBreakerEnabled: true },
-    {
-      maxInventoryLimit: 400,
-      maxOrderQuantity: 100,
-      maxNotionalExposure: 60000,
-      maxDailyLoss: 50000,
-      maxDrawdownLimit: 50000,
-      maxPermittedSpreadBps: 80,
-      maxVolatilityThresholdBps: 120,
-      makerFeeBps: 0.5,
-      circuitBreakerEnabled: true,
-    }
-  );
-
-  const init = sim.getState();
-  analysis.reset(init.config.symbol);
-  coord.reset(init.config.symbol, init.config.tickSize);
-  const initPt = analysis.ingest(init.orderBook, [], init.step);
-  coord.onMarketTick({
-    step: init.step,
-    orderBook: init.orderBook,
-    analysis: initPt,
-    stepTrades: [],
-    tickSize: init.config.tickSize,
-  });
-
-  // Sample latency on every tick for 1k/10k, and every 5th tick for 100k to keep benchmark overhead minimal
-  const sampleStride = events >= 100000 ? 5 : 1;
-  const latenciesUs: number[] = [];
-
-  if (typeof globalThis.gc === 'function') {
-    globalThis.gc();
-  }
-  const memBefore = process.memoryUsage();
-  const startWall = performance.now();
-
-  for (let i = 1; i <= events; i++) {
-    const t0 = i % sampleStride === 0 ? performance.now() : 0;
-
-    const s = sim.step();
-    const stepTrades = s.recentTrades.filter((t) => t.step === s.step);
-    const pt = analysis.ingest(s.orderBook, stepTrades, s.step);
-    coord.onMarketTick({
-      step: s.step,
-      orderBook: s.orderBook,
-      analysis: pt,
-      stepTrades,
-      tickSize: s.config.tickSize,
-    });
-
-    if (t0 > 0) {
-      latenciesUs.push((performance.now() - t0) * 1000);
+  for (const arg of argv) {
+    if (arg.startsWith('--events=')) {
+      const n = Number(arg.slice('--events='.length));
+      if (Number.isInteger(n) && n >= 50) scenarioEvents = n;
+    } else if (arg.startsWith('--workloads=')) {
+      const parsed = arg
+        .slice('--workloads='.length)
+        .split(',')
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n >= 100);
+      if (parsed.length > 0) workloads = parsed;
     }
   }
 
-  const elapsedMs = performance.now() - startWall;
-  const memAfter = process.memoryUsage();
-  const risk = coord.getExecutionRiskState();
-
-  latenciesUs.sort((a, b) => a - b);
-
-  return {
-    events,
-    elapsedMs: Number(elapsedMs.toFixed(2)),
-    eventsPerSec: Math.round((events / elapsedMs) * 1000),
-    avgLatencyUs: Number(((elapsedMs * 1000) / events).toFixed(2)),
-    p50LatencyUs: Number(percentile(latenciesUs, 0.5).toFixed(2)),
-    p95LatencyUs: Number(percentile(latenciesUs, 0.95).toFixed(2)),
-    p99LatencyUs: Number(percentile(latenciesUs, 0.99).toFixed(2)),
-    maxLatencyUs: Number((latenciesUs[latenciesUs.length - 1] ?? 0).toFixed(2)),
-    totalFills: risk.executionSummary.totalFills,
-    totalOrdersCreated: risk.executionSummary.totalOrdersCreated,
-    finalInventory: risk.accounting.currentInventory,
-    accountingConsistent: risk.accounting.isInternallyConsistent,
-    rssBeforeMb: Number((memBefore.rss / (1024 * 1024)).toFixed(2)),
-    rssAfterMb: Number((memAfter.rss / (1024 * 1024)).toFixed(2)),
-    heapBeforeMb: Number((memBefore.heapUsed / (1024 * 1024)).toFixed(2)),
-    heapAfterMb: Number((memAfter.heapUsed / (1024 * 1024)).toFixed(2)),
-    heapDeltaMb: Number(((memAfter.heapUsed - memBefore.heapUsed) / (1024 * 1024)).toFixed(2)),
-  };
+  return { quick, scenarioEvents, workloads, multiScaleStrategyEvents };
 }
 
 function main() {
-  const cpus = os.cpus();
-  const env = {
-    nodeVersion: process.version,
-    platform: `${os.platform()} ${os.release()} (${os.arch()})`,
-    cpuModel: cpus[0]?.model ?? 'Unknown CPU',
-    cpuCores: cpus.length,
-    totalMemoryGb: Number((os.totalmem() / (1024 ** 3)).toFixed(2)),
-    scenario: 'TOXIC_FLOW',
-    seed: 99001,
-    depthLevels: 10,
-  };
+  const opts = parseArgs(process.argv.slice(2));
+  console.log('=====================================================================');
+  console.log(' YubiMM Reproducible Quantitative Benchmarking Suite (SIMULATED)');
+  console.log('=====================================================================');
+  console.log(
+    `Running 5 scenarios x 4 strategies (${opts.scenarioEvents} events/scenario), ` +
+      `multi-scale 4-strategy (${opts.multiScaleStrategyEvents.join(', ')}), ` +
+      `and streaming bottleneck workloads (${opts.workloads.join(', ')})...`
+  );
 
-  // Short JIT warm-up (200 ticks, discarded)
-  runWorkload(200, 12345);
+  const report = runQuantitativeBenchmarkSuite({
+    scenarioEvents: opts.scenarioEvents,
+    workloads: opts.workloads,
+    multiScaleStrategyEvents: opts.multiScaleStrategyEvents,
+  });
 
-  const workloads = [1000, 10000, 100000];
-  const results: BenchmarkResult[] = [];
-  for (const n of workloads) {
-    results.push(runWorkload(n, env.seed));
+  const outDir = path.resolve(process.cwd(), 'benchmarks');
+  const chartsDir = path.join(outDir, 'charts');
+  fs.mkdirSync(chartsDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(outDir, 'benchmark_results.json'),
+    JSON.stringify(report, null, 2) + '\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(outDir, 'strategy_comparison.csv'),
+    buildStrategyComparisonCsv(report),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(outDir, 'workload_scaling.csv'),
+    buildWorkloadScalingCsv(report),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(outDir, 'benchmark_report.md'),
+    buildBenchmarkMarkdownReport(report),
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    path.join(chartsDir, 'net_pnl_by_scenario.svg'),
+    generateNetPnlByScenarioSvg(report),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(chartsDir, 'drawdown_and_inventory.svg'),
+    generateDrawdownInventorySvg(report),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(chartsDir, 'spread_capture_and_markout.svg'),
+    generateSpreadCaptureMarkoutSvg(report),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(chartsDir, 'workload_scaling_bottlenecks.svg'),
+    generateWorkloadScalingBottlenecksSvg(report),
+    'utf8'
+  );
+
+  console.log('');
+  console.log(`[SIMULATED DATA] Reproducibility Hash: ${report.reproducibilityHash}`);
+  console.log(
+    `Environment: ${report.environment.hardware.cpuModel} (${report.environment.hardware.cpuCores} cores, ` +
+      `${report.environment.hardware.totalMemoryGb} GB RAM) · ${report.environment.operatingEnvironment.platform} ` +
+      `${report.environment.operatingEnvironment.release} · Node ${report.environment.softwareVersions.node}`
+  );
+  console.log(`Total Suite Wall Time: ${report.totalElapsedMs.toFixed(2)} ms`);
+  console.log('');
+  console.log('--- 5-Scenario x 4-Strategy Net P&L & Max Drawdown (Simulated) ---');
+  for (const sc of report.scenarioSummaries) {
+    const rows = report.strategyMatrix.filter((r) => r.scenario === sc.scenario);
+    console.log(
+      `\n[${sc.scenario}] seed=${sc.seed}, ${sc.events} events, price $${sc.startPrice} -> $${sc.endPrice} (${sc.priceChangePct >= 0 ? '+' : ''}${sc.priceChangePct}%), informed=${sc.informedFlowPct}%`
+    );
+    for (const r of rows) {
+      console.log(
+        `  ${r.shortName.padEnd(20)} | Gross ${r.grossPnl.toFixed(2).padStart(9)} | Net ${r.netPnl.toFixed(2).padStart(9)} | ` +
+          `SpreadCap ${r.spreadCaptureBps.toFixed(2).padStart(6)}bps | Fill ${r.fillRatePct.toFixed(1).padStart(5)}% | ` +
+          `MaxDD $${r.maxDrawdown.toFixed(2).padStart(8)} | AvgInv ${r.averageInventory.toFixed(1).padStart(6)} | ` +
+          `MaxInv ${String(r.maxInventory).padStart(3)} | Markout ${(r.postFillMarkoutBps === null ? 'N/A' : r.postFillMarkoutBps.toFixed(2)).padStart(6)}bps | ` +
+          `p50/p99 ${r.latency.p50Us}/${r.latency.p99Us}us | ${r.eventsPerSec} ev/s`
+      );
+    }
   }
 
-  console.log(JSON.stringify({ environment: env, results }, null, 2));
+  console.log('\n--- Streaming Workload Scaling (1,000 / 10,000 / 100,000 Events) ---');
+  for (const w of report.workloadScaling) {
+    console.log(
+      `  ${String(w.events).padStart(7)} ev | ${w.elapsedMs.toFixed(1).padStart(8)} ms | ` +
+        `${String(w.eventsPerSec).padStart(6)} ev/s | p50 ${w.latency.p50Us.toFixed(1).padStart(6)}us | ` +
+        `p95 ${w.latency.p95Us.toFixed(1).padStart(6)}us | p99 ${w.latency.p99Us.toFixed(1).padStart(7)}us | ` +
+        `max ${w.latency.maxUs.toFixed(1).padStart(8)}us | heap ${w.memory.heapDeltaMb >= 0 ? '+' : ''}${w.memory.heapDeltaMb.toFixed(2)}MB | ` +
+        `RSS ${w.memory.rssAfterMb.toFixed(1)}MB | ledgerOK=${w.tradingMetrics.accountingConsistent}`
+    );
+  }
+
+  console.log('\n--- Primary Bottleneck & 10x Findings ---');
+  console.log(
+    `  Primary Stage: ${report.bottleneckAnalysis.primaryBottleneckLabel} (${report.bottleneckAnalysis.primaryBottleneckSharePct.toFixed(1)}%)`
+  );
+  for (const f of report.bottleneckAnalysis.summaryFindings) {
+    console.log(`  * ${f}`);
+  }
+  console.log('\nExported artifacts to ./benchmarks/ (JSON, CSVs, Markdown report, and 4 SVG charts).');
 }
 
 main();

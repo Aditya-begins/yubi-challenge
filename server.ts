@@ -9,9 +9,11 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
+  const HOST = process.env.HOST || '0.0.0.0';
   const PORT = Number(process.env.PORT) || 3000;
   const isProduction =
     process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
+  const loadSampleDataOnStartup = process.env.LOAD_SAMPLE_DATA_ON_STARTUP !== 'false';
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
@@ -26,7 +28,7 @@ async function startServer() {
     next();
   });
 
-  app.use('/api', createApiRouter());
+  app.use('/api', createApiRouter({ loadSampleDataOnStartup }));
 
   // Structured JSON 404 for unknown API paths
   app.use('/api', (_req, res) => {
@@ -71,9 +73,18 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.info(`[YubiMM] Server listening on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
+  const server = app.listen(PORT, HOST, () => {
+    console.info(
+      `[YubiMM] Server listening on http://${HOST}:${PORT} (${isProduction ? 'production' : 'development'}, sampleData=${loadSampleDataOnStartup ? 'enabled' : 'disabled'})`
+    );
   });
+
+  const shutdown = (signal: string) => {
+    console.info(`[YubiMM] Received ${signal}; shutting down gracefully...`);
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

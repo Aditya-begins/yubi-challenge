@@ -1,16 +1,30 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import {
   BACKTEST_STRATEGY_CATALOG,
   DEFAULT_BACKTEST_CONFIG,
+  runBacktestOnSampleEvents,
   runDeterministicBacktest,
+  type SampleMarketEventRecord,
 } from '../engine/backtestEngine.ts';
+import { runQuantitativeBenchmarkSuite } from '../engine/benchmarkEngine.ts';
+import {
+  buildBenchmarkMarkdownReport,
+  buildStrategyComparisonCsv,
+  buildWorkloadScalingCsv,
+  generateDrawdownInventorySvg,
+  generateNetPnlByScenarioSvg,
+  generateSpreadCaptureMarkoutSvg,
+  generateWorkloadScalingBottlenecksSvg,
+} from '../engine/benchmarkExport.ts';
+import type { QuantitativeBenchmarkReport } from '../engine/benchmarkTypes.ts';
 import { DEFAULT_MARKET_ANALYSIS_CONFIG } from '../engine/marketAnalysis.ts';
 import {
   DEFAULT_SIMULATION_SETTINGS,
   ENGINE_ARCHITECTURE_MODULES,
-  createPhase1PlaceholderSnapshot,
 } from '../engine/placeholderData.ts';
-import type { BacktestRunResult, SimulationSettings } from '../engine/types.ts';
+import type { BacktestRunResult, MarketScenarioId, SimulationSettings } from '../engine/types.ts';
 import { MarketSimulatorService } from './marketService.ts';
 import {
   validateAdverseSelectionConfig,
@@ -24,21 +38,221 @@ import {
   validateStrategyParameters,
 } from './validation.ts';
 
+export interface ApiRouterOptions {
+  loadSampleDataOnStartup?: boolean;
+  sampleDataPath?: string;
+  sampleScenario?: MarketScenarioId;
+  warmupSteps?: number;
+}
+
+export interface StartupSampleSummary {
+  loaded: boolean;
+  sourcePath: string | null;
+  scenario: MarketScenarioId | null;
+  eventCount: number;
+  reproducibilityHash: string | null;
+  error: string | null;
+}
+
 export interface ApiRouterBundle {
   router: express.Router;
   marketService: MarketSimulatorService;
+  startupSample: StartupSampleSummary;
 }
 
-export function createApiRouterWithServices(): ApiRouterBundle {
+export function createApiRouterWithServices(options: ApiRouterOptions = {}): ApiRouterBundle {
   const router = express.Router();
 
-  let activeSettings: SimulationSettings = { ...DEFAULT_SIMULATION_SETTINGS };
   let latestBacktestResult: BacktestRunResult | null = null;
+  let latestBenchmarkReport: QuantitativeBenchmarkReport | null = null;
+
+  const startupSample: StartupSampleSummary = {
+    loaded: false,
+    sourcePath: null,
+    scenario: null,
+    eventCount: 0,
+    reproducibilityHash: null,
+    error: null,
+  };
+
+  const loadPersistedBenchmarkReport = (): QuantitativeBenchmarkReport | null => {
+    if (latestBenchmarkReport) return latestBenchmarkReport;
+    const reportPath = path.resolve(process.cwd(), 'benchmarks', 'benchmark_results.json');
+    if (!fs.existsSync(reportPath)) return null;
+    try {
+      const parsed = JSON.parse(
+        fs.readFileSync(reportPath, 'utf8')
+      ) as QuantitativeBenchmarkReport;
+      if (parsed && parsed.isSimulated === true && Array.isArray(parsed.strategyMatrix)) {
+        latestBenchmarkReport = parsed;
+        return parsed;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const envSeed = Number(process.env.SIM_DEFAULT_SEED);
+  const envTick = Number(process.env.SIM_DEFAULT_TICK_SIZE);
   const marketService = new MarketSimulatorService({
-    symbol: activeSettings.symbol,
-    seed: activeSettings.seed,
-    tickSize: activeSettings.tickSize,
+    symbol: process.env.SIM_DEFAULT_SYMBOL || DEFAULT_SIMULATION_SETTINGS.symbol,
+    seed: Number.isInteger(envSeed) && envSeed >= 1 ? envSeed : DEFAULT_SIMULATION_SETTINGS.seed,
+    tickSize: Number.isFinite(envTick) && envTick > 0 ? envTick : DEFAULT_SIMULATION_SETTINGS.tickSize,
   });
+
+  if (options.loadSampleDataOnStartup) {
+    const sampleRelPath = options.sampleDataPath || process.env.SAMPLE_DATA_PATH || 'data/sample_market_data.json';
+    const sampleAbsPath = path.resolve(process.cwd(), sampleRelPath);
+    const requestedScenario: MarketScenarioId =
+      options.sampleScenario ||
+      (process.env.SAMPLE_SCENARIO === 'NORMAL' ||
+      process.env.SAMPLE_SCENARIO === 'HIGH_VOLATILITY' ||
+      process.env.SAMPLE_SCENARIO === 'TOXIC_FLOW'
+        ? (process.env.SAMPLE_SCENARIO as MarketScenarioId)
+        : 'TOXIC_FLOW');
+
+    if (fs.existsSync(sampleAbsPath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(sampleAbsPath, 'utf8')) as {
+          provenance?: { symbol?: string; seed?: number; tickSize?: number };
+          scenarios?: Record<string, { events?: SampleMarketEventRecord[] }>;
+        };
+        const bucket = raw.scenarios?.[requestedScenario];
+        if (bucket && Array.isArray(bucket.events) && bucket.events.length >= 2) {
+          const sampleSymbol = raw.provenance?.symbol ?? DEFAULT_BACKTEST_CONFIG.symbol;
+          const sampleSeed = raw.provenance?.seed ?? DEFAULT_BACKTEST_CONFIG.seed;
+          const sampleTick = raw.provenance?.tickSize ?? DEFAULT_BACKTEST_CONFIG.tickSize;
+
+          marketService.reset({
+            symbol: sampleSymbol,
+            seed: sampleSeed,
+            tickSize: sampleTick,
+            scenario: requestedScenario,
+          });
+          const warmup = Math.max(0, Math.min(50, options.warmupSteps ?? 20));
+          if (warmup > 0) {
+            marketService.step(warmup);
+          }
+
+          latestBacktestResult = runBacktestOnSampleEvents({
+            events: bucket.events,
+            sourceLabel: `${sampleRelPath} (${requestedScenario})`,
+            config: {
+              ...DEFAULT_BACKTEST_CONFIG,
+              symbol: sampleSymbol,
+              seed: sampleSeed,
+              tickSize: sampleTick,
+              scenario: requestedScenario,
+            },
+          });
+
+          startupSample.loaded = true;
+          startupSample.sourcePath = sampleRelPath;
+          startupSample.scenario = requestedScenario;
+          startupSample.eventCount = bucket.events.length;
+          startupSample.reproducibilityHash = latestBacktestResult.reproducibilityHash;
+          console.info(
+            `[YubiMM] Loaded sample synthetic market data from ${sampleRelPath} (${requestedScenario}, ${bucket.events.length} events, warmup=${warmup} ticks, hash=${latestBacktestResult.reproducibilityHash})`
+          );
+        } else {
+          startupSample.error = `Scenario ${requestedScenario} missing in ${sampleRelPath}.`;
+        }
+      } catch (err) {
+        startupSample.error = err instanceof Error ? err.message : 'Failed to parse sample market dataset.';
+      }
+    } else {
+      startupSample.error = `Sample dataset not found at ${sampleRelPath}.`;
+    }
+  }
+
+  /**
+   * Reads the authoritative SimulationSettings directly from live simulator,
+   * strategy, risk-control, and adverse-selection engines (single source of truth).
+   */
+  const readLiveSimulationSettings = (): SimulationSettings => {
+    const sim = marketService.getState();
+    const strat = marketService.getStrategyState();
+    const risk = marketService.getRiskState();
+    const startingCash = Math.max(1, risk.accounting.startingCash);
+    const maxDrawdownPct = Number(
+      Math.max(0.1, Math.min(50, (risk.riskControls.maxDrawdownLimit / startingCash) * 100)).toFixed(2)
+    );
+    return {
+      symbol: sim.config.symbol,
+      seed: sim.config.seed,
+      tickSize: sim.config.tickSize,
+      lotSize: strat.config.baseQuoteSize,
+      baseSpreadBps: Number((strat.config.baseHalfSpreadBps * 2).toFixed(2)),
+      maxInventory: risk.riskControls.maxInventoryLimit,
+      maxDrawdownPct,
+      toxicityThreshold: Number(risk.config.highThreshold.toFixed(2)),
+    };
+  };
+
+  /**
+   * Synchronizes all 8 SimulationSettings fields into the live backend engines:
+   * simulator (symbol, seed, tickSize), strategy (lotSize, baseSpreadBps, maxInventory),
+   * risk controls (maxInventory, maxOrderQuantity, maxDrawdownLimit), and
+   * adverse-selection thresholds (toxicityThreshold, circuitBreakerMaxDrawdown).
+   */
+  const applySimulationSettingsToEngines = (next: SimulationSettings): SimulationSettings => {
+    marketService.reset({
+      symbol: next.symbol,
+      seed: next.seed,
+      tickSize: next.tickSize,
+    });
+
+    const strat = marketService.getStrategyState();
+    const targetHalfSpread = Number(Math.max(0.25, next.baseSpreadBps / 2).toFixed(3));
+    const minHalf = Math.min(strat.config.minHalfSpreadBps, targetHalfSpread);
+    const maxHalf = Math.max(strat.config.maxHalfSpreadBps, targetHalfSpread);
+    const boundedLot = Math.min(next.lotSize, next.maxInventory);
+
+    marketService.updateStrategyParameters({
+      ...strat.config,
+      baseHalfSpreadBps: targetHalfSpread,
+      minHalfSpreadBps: minHalf,
+      maxHalfSpreadBps: maxHalf,
+      baseQuoteSize: boundedLot,
+      fixedBaselineHalfSpreadBps: targetHalfSpread,
+      fixedBaselineQuoteSize: boundedLot,
+      maxLongInventory: next.maxInventory,
+      maxShortInventory: next.maxInventory,
+    });
+
+    const risk = marketService.getRiskState();
+    const startingCash = Math.max(1, risk.accounting.startingCash);
+    const drawdownDollars = Number(
+      Math.max(1, Math.min(1000000, (startingCash * next.maxDrawdownPct) / 100)).toFixed(2)
+    );
+    const nextMaxOrderQty = Math.max(
+      1,
+      Math.min(next.maxInventory, Math.max(boundedLot, risk.riskControls.maxOrderQuantity))
+    );
+
+    marketService.updateRiskControls({
+      ...risk.riskControls,
+      maxInventoryLimit: next.maxInventory,
+      maxOrderQuantity: nextMaxOrderQty,
+      maxDrawdownLimit: drawdownDollars,
+    });
+
+    const highThr = Number(Math.max(0.1, Math.min(0.95, next.toxicityThreshold)).toFixed(2));
+    const elevatedThr = Number(Math.max(0.05, Math.min(highThr - 0.05, highThr * 0.65)).toFixed(2));
+    const criticalThr = Number(Math.min(0.99, Math.max(highThr + 0.05, highThr + 0.12)).toFixed(2));
+
+    marketService.updateRiskConfig({
+      ...risk.config,
+      elevatedThreshold: elevatedThr,
+      highThreshold: highThr,
+      criticalThreshold: criticalThr,
+      circuitBreakerToxicityThreshold: criticalThr,
+      circuitBreakerMaxDrawdown: Math.min(100000, drawdownDollars),
+    });
+
+    return readLiveSimulationSettings();
+  };
 
   router.get('/health', (_req, res) => {
     const simState = marketService.getState();
@@ -60,6 +274,10 @@ export function createApiRouterWithServices(): ApiRouterBundle {
       tradingHalted: riskState.tradingHalt.halted,
       accountingConsistent: riskState.accounting.isInternallyConsistent,
       hasBacktestRun: latestBacktestResult !== null,
+      sampleDataLoaded: startupSample.loaded,
+      sampleDataSource: startupSample.sourcePath,
+      sampleDataScenario: startupSample.scenario,
+      sampleDataEvents: startupSample.eventCount,
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     });
@@ -71,14 +289,13 @@ export function createApiRouterWithServices(): ApiRouterBundle {
    * full simulated order execution lifecycle, adverse-selection detector, and live risk alerts.
    */
   router.get('/dashboard/snapshot', (_req, res) => {
-    const base = createPhase1PlaceholderSnapshot(activeSettings);
     const sim = marketService.getState();
     const analysis = marketService.getAnalysisState();
     const strat = marketService.getStrategyState();
     const risk = marketService.getRiskState();
     const book = sim.orderBook;
-    const bestBid = book.bids[0].price;
-    const bestAsk = book.asks[0].price;
+    const bestBid = book.bids[0]?.price ?? book.midPrice;
+    const bestAsk = book.asks[0]?.price ?? book.midPrice;
 
     const livePriceSeries = analysis.history.map((pt) => ({
       step: pt.step,
@@ -119,13 +336,14 @@ export function createApiRouterWithServices(): ApiRouterBundle {
           : 'STANDBY';
 
     res.json({
-      ...base,
       isPlaceholder: false,
       phaseLabel: risk.tradingHalt.halted
         ? `Simulated Environment · Trading Halted (${risk.tradingHalt.reasonCode})`
         : `Simulated Environment · Synthetic Market Feed (${sim.config.scenario})`,
       dataNotice:
         'All prices, order books, fills, and P&L metrics are generated by YubiMM’s deterministic local market simulator — not live exchange or official competition tournament feeds.',
+      generatedAt: sim.timestamp,
+      settings: readLiveSimulationSettings(),
       metrics: {
         symbol: sim.config.symbol,
         currentMarketPrice: book.midPrice,
@@ -445,11 +663,209 @@ export function createApiRouterWithServices(): ApiRouterBundle {
     res.json(result);
   });
 
+  router.post('/backtest/replay-sample', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const requestedScenario =
+      typeof body.scenario === 'string' &&
+      (body.scenario === 'TOXIC_FLOW' ||
+        body.scenario === 'HIGH_VOLATILITY' ||
+        body.scenario === 'NORMAL')
+        ? (body.scenario as MarketScenarioId)
+        : 'TOXIC_FLOW';
+
+    const samplePath = path.resolve(process.cwd(), 'data', 'sample_market_data.json');
+    if (!fs.existsSync(samplePath)) {
+      res.status(404).json({
+        error: 'Sample market dataset not found',
+        details: ['Run `npm run generate:sample-data` to generate data/sample_market_data.json.'],
+      });
+      return;
+    }
+
+    try {
+      const raw = JSON.parse(fs.readFileSync(samplePath, 'utf8')) as {
+        provenance?: { symbol?: string; seed?: number; tickSize?: number };
+        scenarios?: Record<string, { events?: SampleMarketEventRecord[] }>;
+      };
+      const scenarioBucket = raw.scenarios?.[requestedScenario];
+      if (!scenarioBucket || !Array.isArray(scenarioBucket.events) || scenarioBucket.events.length < 2) {
+        res.status(400).json({
+          error: 'Invalid sample dataset scenario',
+          details: [`Scenario ${requestedScenario} is unavailable in data/sample_market_data.json.`],
+        });
+        return;
+      }
+
+      const result = runBacktestOnSampleEvents({
+        events: scenarioBucket.events,
+        sourceLabel: `data/sample_market_data.json (${requestedScenario})`,
+        config: {
+          ...DEFAULT_BACKTEST_CONFIG,
+          symbol: raw.provenance?.symbol ?? DEFAULT_BACKTEST_CONFIG.symbol,
+          seed: raw.provenance?.seed ?? DEFAULT_BACKTEST_CONFIG.seed,
+          tickSize: raw.provenance?.tickSize ?? DEFAULT_BACKTEST_CONFIG.tickSize,
+          scenario: requestedScenario,
+          ...(typeof body.initialCapital === 'number' && Number.isFinite(body.initialCapital) && body.initialCapital >= 1000
+            ? { initialCapital: body.initialCapital }
+            : {}),
+          ...(typeof body.maxInventoryLimit === 'number' && Number.isInteger(body.maxInventoryLimit) && body.maxInventoryLimit >= 10
+            ? { maxInventoryLimit: body.maxInventoryLimit }
+            : {}),
+          ...(typeof body.baseHalfSpreadBps === 'number' && Number.isFinite(body.baseHalfSpreadBps) && body.baseHalfSpreadBps >= 0.5
+            ? { baseHalfSpreadBps: body.baseHalfSpreadBps }
+            : {}),
+          ...(typeof body.makerFeeBps === 'number' && Number.isFinite(body.makerFeeBps) && body.makerFeeBps >= 0
+            ? { makerFeeBps: body.makerFeeBps }
+            : {}),
+          ...(typeof body.slippageBps === 'number' && Number.isFinite(body.slippageBps) && body.slippageBps >= 0
+            ? { slippageBps: body.slippageBps }
+            : {}),
+        },
+      });
+
+      latestBacktestResult = result;
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: 'Failed to replay sample market data',
+        details: [err instanceof Error ? err.message : 'Unexpected JSON replay error.'],
+      });
+    }
+  });
+
+  // ---- Quantitative Benchmarking Framework API (Simulated) ----
+
+  router.get('/benchmarks/latest', (_req, res) => {
+    const report = loadPersistedBenchmarkReport();
+    res.json({
+      hasReport: report !== null,
+      report,
+    });
+  });
+
+  router.post('/benchmarks/run', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+
+    const rawEvents =
+      typeof body.scenarioEvents === 'number' && Number.isInteger(body.scenarioEvents)
+        ? body.scenarioEvents
+        : 500;
+    if (rawEvents < 50 || rawEvents > 5000) {
+      res.status(400).json({
+        error: 'Validation failed',
+        details: ['scenarioEvents must be an integer between 50 and 5000.'],
+      });
+      return;
+    }
+
+    const include100k = body.include100k === true;
+    const workloads = include100k ? [1000, 10000, 100000] : [1000, 10000];
+    const multiScaleStrategyEvents = rawEvents >= 1000 ? [1000, 5000] : [rawEvents, rawEvents * 4];
+
+    const makerFeeBps =
+      typeof body.makerFeeBps === 'number' &&
+      Number.isFinite(body.makerFeeBps) &&
+      body.makerFeeBps >= 0 &&
+      body.makerFeeBps <= 50
+        ? body.makerFeeBps
+        : DEFAULT_BACKTEST_CONFIG.makerFeeBps;
+    const slippageBps =
+      typeof body.slippageBps === 'number' &&
+      Number.isFinite(body.slippageBps) &&
+      body.slippageBps >= 0 &&
+      body.slippageBps <= 50
+        ? body.slippageBps
+        : DEFAULT_BACKTEST_CONFIG.slippageBps;
+    const maxInventoryLimit =
+      typeof body.maxInventoryLimit === 'number' &&
+      Number.isInteger(body.maxInventoryLimit) &&
+      body.maxInventoryLimit >= 20 &&
+      body.maxInventoryLimit <= 2000
+        ? body.maxInventoryLimit
+        : DEFAULT_BACKTEST_CONFIG.maxInventoryLimit;
+
+    const report = runQuantitativeBenchmarkSuite({
+      scenarioEvents: rawEvents,
+      workloads,
+      multiScaleStrategyEvents,
+      makerFeeBps,
+      slippageBps,
+      maxInventoryLimit,
+    });
+
+    latestBenchmarkReport = report;
+    res.json(report);
+  });
+
+  router.get('/benchmarks/export/:format', (req, res) => {
+    const report = loadPersistedBenchmarkReport();
+    if (!report) {
+      res.status(404).json({
+        error: 'No benchmark report available',
+        details: ['Run a benchmark suite first via POST /api/benchmarks/run or `npm run benchmark`.'],
+      });
+      return;
+    }
+
+    const fmt = req.params.format;
+    switch (fmt) {
+      case 'json':
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="yubimm_benchmark_results.json"');
+        res.send(JSON.stringify(report, null, 2) + '\n');
+        return;
+      case 'csv-strategies':
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="yubimm_strategy_comparison.csv"');
+        res.send(buildStrategyComparisonCsv(report));
+        return;
+      case 'csv-scaling':
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="yubimm_workload_scaling.csv"');
+        res.send(buildWorkloadScalingCsv(report));
+        return;
+      case 'markdown':
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="yubimm_benchmark_report.md"');
+        res.send(buildBenchmarkMarkdownReport(report));
+        return;
+      case 'svg-pnl':
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.send(generateNetPnlByScenarioSvg(report));
+        return;
+      case 'svg-risk':
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.send(generateDrawdownInventorySvg(report));
+        return;
+      case 'svg-quality':
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.send(generateSpreadCaptureMarkoutSvg(report));
+        return;
+      case 'svg-scaling':
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.send(generateWorkloadScalingBottlenecksSvg(report));
+        return;
+      default:
+        res.status(400).json({
+          error: 'Unsupported export format',
+          details: [
+            'Supported formats: json, csv-strategies, csv-scaling, markdown, svg-pnl, svg-risk, svg-quality, svg-scaling.',
+          ],
+        });
+    }
+  });
+
   // ---- Configuration Settings API ----
 
   router.get('/settings', (_req, res) => {
     res.json({
-      settings: activeSettings,
+      settings: readLiveSimulationSettings(),
       defaults: DEFAULT_SIMULATION_SETTINGS,
     });
   });
@@ -464,36 +880,34 @@ export function createApiRouterWithServices(): ApiRouterBundle {
       return;
     }
 
-    activeSettings = validation.data;
-    // Sync simulator symbol, seed, and tickSize on settings save
-    marketService.reset({
-      symbol: activeSettings.symbol,
-      seed: activeSettings.seed,
-      tickSize: activeSettings.tickSize,
-    });
+    const syncedSettings = applySimulationSettingsToEngines(validation.data);
 
     res.json({
-      settings: activeSettings,
-      message: 'Simulation configuration updated and market simulator synchronized.',
+      settings: syncedSettings,
+      message:
+        'All simulation, quoting spread, inventory limit, drawdown kill-switch, and toxicity threshold settings synchronized across live engines.',
     });
   });
 
   router.post('/settings/reset', (_req, res) => {
-    activeSettings = { ...DEFAULT_SIMULATION_SETTINGS };
     marketService.reset({
-      symbol: activeSettings.symbol,
-      seed: activeSettings.seed,
-      tickSize: activeSettings.tickSize,
+      symbol: DEFAULT_SIMULATION_SETTINGS.symbol,
+      seed: DEFAULT_SIMULATION_SETTINGS.seed,
+      tickSize: DEFAULT_SIMULATION_SETTINGS.tickSize,
     });
+    marketService.setStrategyMode('BALANCED');
+    marketService.resetRiskControls();
+    marketService.resetRiskConfig();
+    const syncedSettings = readLiveSimulationSettings();
     res.json({
-      settings: activeSettings,
-      message: 'Simulation configuration restored to baseline defaults.',
+      settings: syncedSettings,
+      message: 'All simulator, strategy, risk control, and adverse-selection parameters restored to baseline defaults.',
     });
   });
 
-  return { router, marketService };
+  return { router, marketService, startupSample };
 }
 
-export function createApiRouter(): express.Router {
-  return createApiRouterWithServices().router;
+export function createApiRouter(options: ApiRouterOptions = {}): express.Router {
+  return createApiRouterWithServices(options).router;
 }
