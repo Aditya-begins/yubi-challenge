@@ -2,10 +2,10 @@
 
 **Submission Header**
 - **Problem Number and Title:** Problem 3 — YubiMM: Adversarial Market-Making Agent
-- **Candidate Name:** `[CANDIDATE_TO_FILL]`
-- **Institution and Roll Identifier:** `[CANDIDATE_TO_FILL]`
-- **GitHub Repository Link:** `[CANDIDATE_TO_FILL]`
-- **Target Commit Hash:** `[CANDIDATE_TO_FILL]`
+- **Candidate Name:** Aditya Prakash
+- **Institution and Roll Identifier:** VIT Vellore — 23BCI0089
+- **GitHub Repository Link:** https://github.com/Aditya-begins/yubi-challenge
+- **Target Commit Hash:** `76e54c7`
 
 ## 1. Problem Definition
 
