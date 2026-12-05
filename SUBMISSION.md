@@ -5,7 +5,7 @@
 - **Candidate Name:** Aditya Prakash
 - **Institution and Roll Identifier:** VIT Vellore — 23BCI0089
 - **GitHub Repository Link:** https://github.com/Aditya-begins/yubi-challenge
-- **Target Commit Hash:** `76e54c7`
+- **Target Commit Hash:** 2012a99
 
 ## 1. Problem Definition
 
